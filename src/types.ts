@@ -60,5 +60,7 @@ export interface PreparedJourney {
   simplification: SimplificationLadder;
   cameraTrack: CameraTrack;
   overviewViewport: Viewport;
+  /** Zoom levels the basemap steps out by, so long histories stay downloadable. */
+  mapDetailReduction: number;
   tiles: Map<string, HTMLImageElement>;
 }

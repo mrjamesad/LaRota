@@ -32,7 +32,7 @@ Uzun aralıklarda önce 10 saniyelik bir deneme almak işe yarar.
 ```bash
 npm install --legacy-peer-deps
 npm run dev        # yerel sunucu
-npm test           # 127 test
+npm test           # 143 test
 npm run build      # dist/
 ```
 
@@ -60,8 +60,8 @@ Bu proje [mahlernim/google-timeline-visualizer](https://github.com/mahlernim/goo
 - **Mesafeye göre kamera ve çizgi.** Kamera yerel harekette şehir ölçeğine iniyor
   (yerel ortanca 91 km genişlik), uzun bacaklarda geri açılıyor; iz kalınlığı da
   yakınlaştıkça inceliyor ki altındaki sokaklar görünsün.
-- Voyager altlığı ve koyu arayüz.
+- OpenFreeMap altlığı (tarayıcıda çizilir) ve koyu arayüz.
 
 ## Lisans
 
-MIT. Harita verisi © OpenStreetMap katkıcıları, karolar © CARTO.
+MIT. Harita: [OpenFreeMap](https://openfreemap.org), © [OpenMapTiles](https://www.openmaptiles.org/), veri [OpenStreetMap](https://www.openstreetmap.org/copyright). Anahtar gerekmez.

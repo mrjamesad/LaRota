@@ -7,6 +7,15 @@ import {
   worldPositionAtProgress,
 } from './camera';
 import { cumulativeDistances, overviewRouteSegments, project, unwrapWorldPoints } from './geo';
+import {
+  coarserTiles,
+  coarserZoom,
+  detailReduction,
+  MAP_ATTRIBUTION,
+  renderTiles,
+  tileKey,
+  type TileCoordinate,
+} from './basemap';
 import { bowedPartial, bowedPolyline } from './arc';
 import { drawModeGlyph, glyphFor } from './glyph';
 import { journeySubtitle } from './label';
@@ -22,16 +31,14 @@ import type {
   WorldPoint,
 } from './types';
 
-const TILE_TEMPLATE = 'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png';
-
 /**
  * The video's palette, kept together so the whole look moves with one edit. Tuned
- * for the Voyager basemap — warm off-white land (#fbf8f3), pale blue water
- * (#d5e8eb), pale green vegetation (#edf2e3) — so the trail takes the one hue none
+ * for the OpenFreeMap Bright basemap — warm off-white land (#f8f4f0), blue water
+ * (#aecfe2), pale green vegetation, orange roads — so the trail takes the one hue none
  * of those occupy.
  */
 const THEME = {
-  voidFill: '#f6f3ee',
+  voidFill: '#f8f4f0',
   trail: '#e5006e',
   headRing: '#ffffff',
   headShadow: 'rgba(32, 20, 28, 0.30)',
@@ -40,6 +47,8 @@ const THEME = {
   cardEdge: 'rgba(28, 26, 30, 0.10)',
   title: '#1c1a1e',
   subtitle: '#6e646a',
+  attribution: '#3a3438',
+  attributionPlate: 'rgba(255, 255, 255, 0.78)',
 } as const;
 
 function worldToCanvas(
@@ -52,43 +61,6 @@ function worldToCanvas(
     ((point.x - viewport.minX) / (viewport.maxX - viewport.minX)) * width,
     ((point.y - viewport.minY) / (viewport.maxY - viewport.minY)) * height,
   ];
-}
-
-interface TileCoordinate {
-  zoom: number;
-  x: number;
-  y: number;
-}
-
-function tileKey(tile: TileCoordinate): string {
-  return `${tile.zoom}/${tile.x}/${tile.y}`;
-}
-
-function loadImage(url: string, signal?: AbortSignal): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.crossOrigin = 'anonymous';
-    const cleanup = (): void => signal?.removeEventListener('abort', abort);
-    const abort = (): void => {
-      image.src = '';
-      cleanup();
-      reject(new DOMException('Oluşturma durduruldu.', 'AbortError'));
-    };
-    image.onload = () => {
-      cleanup();
-      resolve(image);
-    };
-    image.onerror = () => {
-      cleanup();
-      reject(new Error(`Harita karosu yüklenemedi: ${url}`));
-    };
-    if (signal?.aborted) {
-      abort();
-      return;
-    }
-    signal?.addEventListener('abort', abort, { once: true });
-    image.src = url;
-  });
 }
 
 export function requiredTiles(viewport: Viewport): TileCoordinate[] {
@@ -141,37 +113,8 @@ function drawMapBackground(
   }
 }
 
-async function loadRequiredTiles(
-  coordinates: TileCoordinate[],
-  signal?: AbortSignal,
-  onProgress?: (completed: number, total: number) => void,
-): Promise<Map<string, HTMLImageElement>> {
-  const tiles = new Map<string, HTMLImageElement>();
-  let nextIndex = 0;
-  let completed = 0;
-  const worker = async (): Promise<void> => {
-    while (nextIndex < coordinates.length) {
-      if (signal?.aborted) throw new DOMException('Oluşturma durduruldu.', 'AbortError');
-      const coordinate = coordinates[nextIndex];
-      nextIndex += 1;
-      const url = TILE_TEMPLATE.replace('{z}', String(coordinate.zoom))
-        .replace('{x}', String(coordinate.x))
-        .replace('{y}', String(coordinate.y));
-      try {
-        tiles.set(tileKey(coordinate), await loadImage(url, signal));
-      } catch (error) {
-        if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error;
-      }
-      completed += 1;
-      onProgress?.(completed, coordinates.length);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(6, coordinates.length) }, worker));
-  return tiles;
-}
-
 /**
- * Every distinct basemap tile a render will ask CARTO for. Separated out so the
+ * Every distinct basemap tile a render needs. Separated out so the
  * count can be measured before anything is downloaded — a portrait canvas covers
  * far more tiles per view than the square one this code was written for.
  */
@@ -236,13 +179,15 @@ export async function prepareJourney(
     height,
     aspect,
   );
-  const tiles = await loadRequiredTiles(required, signal, onProgress);
+  const mapDetailReduction = detailReduction(required);
+  const tiles = await renderTiles(coarserTiles(required, mapDetailReduction), signal, onProgress);
   return {
     ...journey,
     overviewRouteSegments: overviewSegments,
     simplification: buildSimplificationLadder(worldPoints),
     cameraTrack,
     overviewViewport: endingOverview,
+    mapDetailReduction,
     tiles,
   };
 }
@@ -331,6 +276,17 @@ function outgoingLegKm(journey: PreparedJourney, index: number): number {
   return distances[index + 1] - distances[index];
 }
 
+/** The map licence asks for this credit on the video itself, not just the page. */
+function drawAttribution(context: CanvasRenderingContext2D, width: number, height: number, scale: number): void {
+  context.font = `${15 * scale}px -apple-system, BlinkMacSystemFont, sans-serif`;
+  const plateWidth = context.measureText(MAP_ATTRIBUTION).width + 16 * scale;
+  const plateHeight = 26 * scale;
+  context.fillStyle = THEME.attributionPlate;
+  context.fillRect(width - plateWidth, height - plateHeight, plateWidth, plateHeight);
+  context.fillStyle = THEME.attribution;
+  context.fillText(MAP_ATTRIBUTION, width - plateWidth / 2, height - 8 * scale);
+}
+
 export function drawFrame(
   canvas: HTMLCanvasElement,
   journey: PreparedJourney,
@@ -355,7 +311,11 @@ export function drawFrame(
       height,
       aspect,
     );
-  drawMapBackground(canvas, viewport, journey.tiles);
+  drawMapBackground(
+    canvas,
+    { ...viewport, zoom: coarserZoom(viewport.zoom, journey.mapDetailReduction) },
+    journey.tiles,
+  );
 
   const current = pointAtProgress(journey, frame.journeyProgress);
   const headTail = bowedPartial(
@@ -473,4 +433,6 @@ export function drawFrame(
     width / 2,
     108 * scale,
   );
+
+  drawAttribution(context, width, height, scale);
 }
